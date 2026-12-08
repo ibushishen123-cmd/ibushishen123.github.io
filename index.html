@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
   <title>产品与箱规查询</title>
@@ -187,6 +187,10 @@ button { cursor: pointer; }
   .field { padding-inline: 3px; }
   .amount-table th, .amount-table td { padding-inline: 5px; font-size: .91rem; }
 }
+
+.photo img[hidden] { display: none; }
+.photo-status { padding: 5px; text-align: center; }
+.photo-retry { max-width: 100%; padding: 6px; border: 1px solid var(--outline); border-radius: 6px; background: var(--white); color: #173b9b; font-size: .9rem; }
 </style>
 </head>
 <body>
@@ -233,8 +237,8 @@ async function openCatalog() {
   shareStatus.textContent = '正在加载产品资料…';
   const key = await crypto.subtle.importKey('raw', decode(keyText.replace(/-/g, '+').replace(/_/g, '/') + '='), 'AES-GCM', false, ['decrypt']);
   const root = new URL('./', window.location.href);
-  async function openAsset(path) {
-    const response = await fetch(new URL(path, root), { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  async function openAsset(path, options) {
+    const response = await fetch(new URL(path, root), { credentials: 'omit', referrerPolicy: 'no-referrer', ...options });
     if (!response.ok) throw new Error('资料下载未完成，请刷新网页重试。');
     const payload = decode(await response.text());
     try {
@@ -245,15 +249,6 @@ async function openCatalog() {
   }
 
   const { records, images } = JSON.parse(decoder.decode(await openAsset("locked-33946c9e90db84e3/catalog.txt")));
-  const loadedPhotos = new Map();
-  function getPhoto(path) {
-    if (!loadedPhotos.has(path)) {
-      const request = openAsset(path).then(bytes => URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })))
-        .catch(error => { loadedPhotos.delete(path); throw error; });
-      loadedPhotos.set(path, request);
-    }
-    return loadedPhotos.get(path);
-  }
 
 const nameSelect = document.getElementById('product-name');
 const specSelect = document.getElementById('product-spec');
@@ -274,21 +269,116 @@ function node(tag, className, value) {
   return element;
 }
 
+const loadedPhotos = new Map();
+const pendingThumbnails = new Map();
+const thumbnailObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    const start = pendingThumbnails.get(target);
+    thumbnailObserver.unobserve(target);
+    pendingThumbnails.delete(target);
+    if (target.isConnected) start?.();
+  }
+}, { rootMargin: '100px' }) : null;
+
+function clearPendingThumbnails() {
+  if (!thumbnailObserver) return;
+  for (const frame of pendingThumbnails.keys()) thumbnailObserver.unobserve(frame);
+  pendingThumbnails.clear();
+}
+
+function photoDataUrl(bytes) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(new Blob([bytes], { type: 'image/jpeg' }));
+  });
+}
+
+async function downloadPhoto(path) {
+  const delays = [0, 450, 1100];
+  for (const [attempt, delay] of delays.entries()) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 18000);
+    try {
+      const bytes = await openAsset(path, { signal: controller.signal, cache: attempt ? 'reload' : 'default' });
+      return await photoDataUrl(bytes);
+    } catch (error) {
+      if (attempt === delays.length - 1) throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+function getPhoto(path) {
+  if (!loadedPhotos.has(path)) {
+    const request = downloadPhoto(path).catch(error => {
+      loadedPhotos.delete(path);
+      throw error;
+    });
+    loadedPhotos.set(path, request);
+  }
+  return loadedPhotos.get(path);
+}
+
 function photo(record, thumbnail = false) {
   const frame = node('div', 'photo');
-  const image = images[record.photos[0]];
-  if (image) {
-    const picture = node('img');
-    picture.alt = thumbnail ? '' : `${record.name}产品图片`;
-    picture.decoding = 'async';
-    frame.append(picture);
-    getPhoto(image).then(url => { picture.src = url; }, () => {
-      frame.replaceChildren(node('span', '', '图片加载失败'));
-    });
-  } else {
+  const assetPath = images[record.photos[0]];
+  if (!assetPath) {
     const placeholder = node('span', '', '暂无图片');
     if (thumbnail) placeholder.setAttribute('aria-hidden', 'true');
     frame.append(placeholder);
+    return frame;
+  }
+
+  if (!thumbnail) frame.setAttribute('aria-live', 'polite');
+  const picture = node('img');
+  picture.alt = thumbnail ? '' : `${record.name}产品图片`;
+  picture.decoding = 'async';
+  picture.hidden = true;
+  const status = node('span', 'photo-status', '图片加载中…');
+  frame.append(picture, status);
+
+  function showRetry() {
+    if (!frame.isConnected) return;
+    if (thumbnail) {
+      frame.replaceChildren(node('span', 'photo-status', '图片待重试'));
+      return;
+    }
+    const button = node('button', 'photo-retry', '重新加载图片');
+    button.type = 'button';
+    button.addEventListener('click', start, { once: true });
+    frame.replaceChildren(button);
+  }
+
+  function start() {
+    picture.onload = null;
+    picture.onerror = null;
+    picture.removeAttribute('src');
+    picture.hidden = true;
+    frame.replaceChildren(picture, status);
+    getPhoto(assetPath).then(url => {
+      if (!frame.isConnected) return;
+      picture.onload = () => {
+        picture.hidden = false;
+        status.remove();
+      };
+      picture.onerror = () => {
+        loadedPhotos.delete(assetPath);
+        showRetry();
+      };
+      picture.src = url;
+    }, showRetry);
+  }
+
+  if (thumbnail && thumbnailObserver) {
+    pendingThumbnails.set(frame, start);
+    thumbnailObserver.observe(frame);
+  } else {
+    start();
   }
   return frame;
 }
@@ -787,6 +877,7 @@ function choose(record, button) {
 function showMatches() {
   const matches = recordsForProduct().filter(record => !specSelect.value || recordSpec(record) === specSelect.value);
   matchCount.textContent = `（${matches.length} 条）`;
+  clearPendingThumbnails();
   resultList.replaceChildren();
   for (const record of matches) {
     const item = node('li');
