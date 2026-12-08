@@ -248,7 +248,7 @@ async function openCatalog() {
     }
   }
 
-  const { records, images } = JSON.parse(decoder.decode(await openAsset("locked-33946c9e90db84e3/catalog.txt")));
+  const { records, images } = JSON.parse(decoder.decode(await openAsset("locked-8cfaef4ed7da9ee2/catalog.txt")));
 
 const nameSelect = document.getElementById('product-name');
 const specSelect = document.getElementById('product-spec');
@@ -363,6 +363,10 @@ function photo(record, thumbnail = false) {
     getPhoto(assetPath).then(url => {
       if (!frame.isConnected) return;
       picture.onload = () => {
+        if (picture.naturalWidth < 2 || picture.naturalHeight < 2) {
+          showRetry();
+          return;
+        }
         picture.hidden = false;
         status.remove();
       };
