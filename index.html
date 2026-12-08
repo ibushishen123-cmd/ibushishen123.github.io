@@ -609,4 +609,24 @@ function showMatches() {
 }
 
 function updateSpecs(selected = '') {
-  const specs = distinct(recordsForProduct().map(
+  const specs = distinct(recordsForProduct().map(recordSpec));
+  specSelect.replaceChildren(new Option('全部规格', ''), ...specs.map(spec => new Option(spec, spec)));
+  specSelect.value = specs.includes(selected) ? selected : '';
+  showMatches();
+}
+
+nameSelect.addEventListener('change', () => updateSpecs());
+specSelect.addEventListener('change', showMatches);
+document.getElementById('clear').addEventListener('click', () => {
+  nameSelect.value = '';
+  updateSpecs();
+  nameSelect.focus();
+});
+
+const productNames = distinct(records.map(record => record.name));
+nameSelect.replaceChildren(new Option('全部产品', ''), ...productNames.map(name => new Option(name, name)));
+nameSelect.value = productNames.includes('无纺布自粘弹性绷带') ? '无纺布自粘弹性绷带' : '';
+updateSpecs('5 cm × 4.5 m');
+</script>
+</body>
+</html>
